@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getRttAccessToken, RttAuthenticationError } from "@/lib/rttAuth";
 import { RTT_API_BASE_URL } from "@/lib/rttConfig";
-import { locations, matchesStation, minutesBetween, object, readTime, scheduledDuration, stationCode, text } from "@/lib/rttJourney";
+import { isCancelledCall, locations, matchesStation, minutesBetween, object, platformInfo, readTime, scheduledDuration, stationCode, text } from "@/lib/rttJourney";
 import { RttRateLimitError, rttRequests } from "@/lib/rttRequests";
 
 export async function GET(request: NextRequest) {
@@ -49,7 +49,7 @@ export async function GET(request: NextRequest) {
       const arrivalData = object(selectedDestination?.temporalData);
       const arrival = readTime(arrivalData.arrival ?? arrivalData);
       const operator = object(metadata.operator);
-      const platformData = object(object(service.locationMetadata).platform);
+      const cancelled = isCancelledCall(temporal, "departure") || isCancelledCall(arrivalData, "arrival");
       const lateness = typeof departureData.realtimeAdvertisedLateness === "number"
         ? departureData.realtimeAdvertisedLateness
         : minutesBetween(departure.scheduled, departure.realtime);
@@ -65,7 +65,8 @@ export async function GET(request: NextRequest) {
         scheduledArrival: arrival.scheduled,
         realtimeArrival: arrival.realtime,
         durationMinutes: scheduledDuration(departure.scheduled, arrival.scheduled),
-        platform: text(platformData.actual) || text(platformData.planned) || null,
+        ...platformInfo(object(service.locationMetadata).platform),
+        cancelled,
         lateness,
       };
     }).filter((service) => service !== null);

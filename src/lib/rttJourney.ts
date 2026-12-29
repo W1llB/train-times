@@ -31,6 +31,22 @@ export function readTime(value: unknown) {
   };
 }
 
+export function isCancelledCall(value: unknown, activity: "arrival" | "departure") {
+  const temporal = object(value);
+  return text(temporal.displayAs)?.toUpperCase() === "CANCELLED" ||
+    temporal.isCancelled === true || object(temporal[activity]).isCancelled === true;
+}
+
+export function platformInfo(value: unknown) {
+  const data = object(value);
+  const planned = text(data.planned)?.trim() || null;
+  const actual = text(data.actual)?.trim() || null;
+  return {
+    platform: actual ?? planned,
+    previousPlatform: actual && planned && actual.toUpperCase() !== planned.toUpperCase() ? planned : null,
+  };
+}
+
 export function minutesBetween(from: string | null, to: string | null) {
   const minutes = (Date.parse(to ?? "") - Date.parse(from ?? "")) / 60_000;
   return Number.isFinite(minutes) ? Math.round(minutes) : null;

@@ -11,6 +11,10 @@ interface Station {
 
 const stations = stationData.map(([code, name]) => ({ code, name }));
 const stationByCode = new Map(stations.map((station) => [station.code, station]));
+
+export function stationName(code: string) {
+    return stationByCode.get(code)?.name ?? code;
+}
 const filterStations = createFilterOptions<Station>({
     stringify: ({ code, name }) => `${name} ${code}`,
     limit: 80,
@@ -47,7 +51,7 @@ export default function StationSelect({ label, code, favourites, disabled, onCha
         selectOnFocus
         size="small"
         groupBy={({ code }) => favouriteCodes.has(code) ? "Favourites" : "Stations"}
-        slotProps={{ listbox: { className: styles.stationList } }}
+        slotProps={{ listbox: { className: styles.stationList }, paper: { className: styles.stationPaper } }}
         renderGroup={({ key, group, children }) => (
             <li key={key}>
                 <div className={group === "Favourites"

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getRttAccessToken, RttAuthenticationError } from "@/lib/rttAuth";
 import { RTT_API_BASE_URL } from "@/lib/rttConfig";
-import { journeySegment, locations, object, readTime, scheduledDuration, stationCode, text } from "@/lib/rttJourney";
+import { isCancelledCall, journeySegment, locations, object, readTime, scheduledDuration, stationCode, text } from "@/lib/rttJourney";
 import { RttRateLimitError, rttRequests } from "@/lib/rttRequests";
 
 function formatStop(raw: unknown, useArrival: boolean) {
@@ -56,12 +56,21 @@ export async function GET(request: NextRequest) {
     const payload = object(response.payload);
     const service = object(payload.service);
     const segment = journeySegment(locations(service.locations), from, to, scheduledDeparture);
-    const arrival = readTime(object(segment.at(-1)?.temporalData).arrival);
-    const departure = readTime(object(segment[0]?.temporalData).departure);
+    const arrivalCall = object(segment.at(-1)?.temporalData);
+    const departureCall = object(segment[0]?.temporalData);
+    const arrival = readTime(arrivalCall.arrival);
+    const departure = readTime(departureCall.departure);
+    const metadata = object(service.scheduleMetadata);
     return NextResponse.json({
       stops: segment.map((stop, index) => formatStop(stop, index === segment.length - 1)),
+      operator: text(object(metadata.operator).name),
+      identity: text(metadata.trainReportingIdentity) ?? text(metadata.identity),
+      scheduledDeparture: departure.scheduled,
+      realtimeDeparture: departure.realtime,
       scheduledArrival: arrival.scheduled,
       realtimeArrival: arrival.realtime,
+      arrived: Boolean(text(object(arrivalCall.arrival).realtimeActual)),
+      cancelled: isCancelledCall(departureCall, "departure") || isCancelledCall(arrivalCall, "arrival"),
       durationMinutes: scheduledDuration(scheduledDeparture ?? departure.scheduled, arrival.scheduled),
     });
   } catch (error) {
