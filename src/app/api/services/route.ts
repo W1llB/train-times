@@ -16,6 +16,12 @@ function firstLocation(value: unknown): JsonObject {
   return object(Array.isArray(value) ? value[0] : undefined);
 }
 
+function matchesStation(stop: JsonObject, code: string) {
+  const location = object(stop.location);
+  return [location.shortCodes, location.longCodes].some((codes) =>
+    Array.isArray(codes) && codes.some((value) => text(value).toUpperCase() === code));
+}
+
 function timeData(value: unknown) {
   const data = object(value);
   const scheduled = text(data.scheduleAdvertised) || text(data.scheduleInternal) || null;
@@ -33,7 +39,7 @@ function timeData(value: unknown) {
   };
 }
 
-async function getDestinationArrival(uniqueIdentity: string, destinationCode: string, token: string) {
+async function getDestinationArrival(uniqueIdentity: string, destinationCode: string, departureMs: number, token: string) {
   const url = new URL("/rtt/service", RTT_API_BASE_URL);
   url.searchParams.set("uniqueIdentity", uniqueIdentity);
 
@@ -47,17 +53,16 @@ async function getDestinationArrival(uniqueIdentity: string, destinationCode: st
     const payload = object(await response.json());
     const service = object(payload.service);
     const locations = Array.isArray(service.locations) ? service.locations : [];
-    const destination = locations.find((raw) => {
-      const location = object(object(raw).location);
-      const codes = [...(Array.isArray(location.shortCodes) ? location.shortCodes : []), ...(Array.isArray(location.longCodes) ? location.longCodes : [])];
-      return codes.some((code) => typeof code === "string" && code.toUpperCase() === destinationCode);
-    });
-    if (!destination) return null;
-
-    const temporal = object(object(destination).temporalData);
-    const arrival = timeData(temporal.arrival);
-    const pass = timeData(temporal.pass);
-    return arrival.scheduled || arrival.realtime ? arrival : pass;
+    for (const raw of locations) {
+      const stop = object(raw);
+      if (!matchesStation(stop, destinationCode)) continue;
+      const arrival = timeData(object(stop.temporalData).arrival);
+      const arrivalMs = Date.parse(arrival.scheduled ?? arrival.realtime ?? "");
+      if (Number.isFinite(arrivalMs) && (!Number.isFinite(departureMs) || arrivalMs >= departureMs)) {
+        return arrival;
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -99,30 +104,31 @@ export async function GET(request: NextRequest) {
     const mapped = (await Promise.all(services.map(async (raw) => {
       const service = object(raw);
       const metadata = object(service.scheduleMetadata);
+      const uniqueIdentity = text(metadata.uniqueIdentity);
+      if (!uniqueIdentity) return null;
       const temporal = object(service.temporalData);
       const departure = timeData(temporal.departure);
       const origin = firstLocation(service.origin);
       const destination = firstLocation(service.destination);
-      const arrival = timeData(object(destination.temporalData));
+      // A train's terminus is not necessarily the passenger's destination.
+      const destinations = Array.isArray(service.destination) ? service.destination : [];
+      const selectedDestination = destinations.map(object).find((stop) => matchesStation(stop, to));
+      const arrivalData = object(selectedDestination?.temporalData);
+      const arrival = timeData(arrivalData.arrival ?? arrivalData);
       const operator = object(metadata.operator);
       const platformData = object(object(service.locationMetadata).platform);
-      const departureMs = departure.scheduled ? Date.parse(departure.scheduled) : Number.NaN;
-      const arrivalMs = arrival.scheduled ? Date.parse(arrival.scheduled) : Number.NaN;
-      const durationMinutes = Number.isFinite(departureMs) && Number.isFinite(arrivalMs) && arrivalMs >= departureMs
-        ? Math.round((arrivalMs - departureMs) / 60_000)
-        : null;
-      const uniqueIdentity = text(metadata.uniqueIdentity);
+      const departureMs = Date.parse(departure.scheduled ?? "");
       const hasDepartureDelay = departure.lateness !== null
         ? departure.lateness !== 0
         : Boolean(departure.scheduled && departure.realtime && departure.scheduled !== departure.realtime);
-      const detailedArrival = uniqueIdentity && hasDepartureDelay
-        ? await getDestinationArrival(uniqueIdentity, to, token)
+      const detailedArrival = !arrival.scheduled || hasDepartureDelay
+        ? await getDestinationArrival(uniqueIdentity, to, departureMs, token)
         : null;
       const finalScheduledArrival = detailedArrival?.scheduled ?? arrival.scheduled;
-      const finalArrivalMs = finalScheduledArrival ? Date.parse(finalScheduledArrival) : Number.NaN;
-      const finalDurationMinutes = Number.isFinite(departureMs) && Number.isFinite(finalArrivalMs) && finalArrivalMs >= departureMs
+      const finalArrivalMs = Date.parse(finalScheduledArrival ?? "");
+      const durationMinutes = Number.isFinite(departureMs) && Number.isFinite(finalArrivalMs) && finalArrivalMs >= departureMs
         ? Math.round((finalArrivalMs - departureMs) / 60_000)
-        : durationMinutes;
+        : null;
 
       return {
         uniqueIdentity,
@@ -134,11 +140,11 @@ export async function GET(request: NextRequest) {
         realtimeDeparture: departure.realtime,
         scheduledArrival: finalScheduledArrival,
         realtimeArrival: detailedArrival?.realtime ?? arrival.realtime,
-        durationMinutes: finalDurationMinutes,
+        durationMinutes,
         platform: text(platformData.actual) || text(platformData.planned) || null,
         lateness: departure.lateness,
       };
-    }))).filter((service) => service.uniqueIdentity);
+    }))).filter((service) => service !== null);
 
     return NextResponse.json({ services: mapped });
   } catch (error) {
