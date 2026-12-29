@@ -1,55 +1,41 @@
-import { DetailedService, Service } from "@/interfaces/interfaces";
-// env
-const apiUrl = process.env.NEXT_PUBLIC_TRAINS_API;
-const corsProxy = process.env.NEXT_PUBLIC_CORS_PROXY || '';
-
-const headers = new Headers({
-    "Content-Type": "application/json",
-    "Accept": "application/json",
-    "Authorization": "Basic " + btoa(`${process.env.NEXT_PUBLIC_USERNAME}:${process.env.NEXT_PUBLIC_PASSWORD}`)
-});
-
-
-const getServicesByJourney = async (dept: string, dest: string) => {
-    const urlString = corsProxy + apiUrl +`json/search/${dept}/to/${dest}`;
-    try {
-        const response = await fetch(urlString, {method: 'GET', headers: headers});
-        const json = await response.json()
-        return json.services as Service[];
-        
-    } catch (error) {
-        console.log(error)
-        return []
-    }
-}
-const getServiceDetail = async (serviceUid: string, date: string) => {
-    const urlString = corsProxy + apiUrl +`json/service/${serviceUid}/${date}`;
-    try {
-        const response = await fetch(urlString, {method: 'GET', headers: headers});
-        const json = await response.json()
-        return json;
-    } catch (error) {
-        console.log(error)
-        return null
-    }
+// RTT requests are now made by the server-side route handlers. This module is
+// intentionally kept as a small client helper so no credential reaches the
+// browser bundle.
+export interface JourneyStop {
+  description: string;
+  displayAs: string | null;
+  scheduledTime: string | null;
+  realtimeTime: string | null;
+  platform: string | null;
 }
 
-export const getJourneys = async (dept: string, dest: string) => {
-    try{ 
-        const services: Service[] = await getServicesByJourney(dept, dest);
-        if (services.length === 0)  return [];
+export interface JourneySummary {
+  uniqueIdentity: string;
+  identity: string;
+  operator: string;
+  origin: string;
+  destination: string;
+  scheduledDeparture: string | null;
+  realtimeDeparture: string | null;
+  scheduledArrival: string | null;
+  realtimeArrival: string | null;
+  durationMinutes: number | null;
+  platform: string | null;
+  lateness: number | null;
+}
 
-        const detailedServices: DetailedService[] = await Promise.all(services.map( async (service: Service) => {
-            const formattedDate = service.runDate.toString().replaceAll("-", "/");
-            const detailedService = await getServiceDetail(service.serviceUid, formattedDate)
-            return {
-                ...service,
-                detail: detailedService,
-            }
-        }));
-        return detailedServices.filter(ds => ds.detail !== null);
-    } catch(error) {
-        console.log(error);
-        return [];
-    }
+export async function getJourneys(from: string, to: string): Promise<JourneySummary[]> {
+  const params = new URLSearchParams({ from, to });
+  const response = await fetch(`/api/services?${params}`, { cache: "no-store" });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error ?? "Could not load train services.");
+  return payload.services as JourneySummary[];
+}
+
+export async function getJourneyStops(uniqueIdentity: string, from: string, to: string): Promise<JourneyStop[]> {
+  const params = new URLSearchParams({ uniqueIdentity, from, to });
+  const response = await fetch(`/api/service?${params}`, { cache: "no-store" });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error ?? "Could not load this train's stops.");
+  return payload.stops as JourneyStop[];
 }
