@@ -1,153 +1,310 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
-import Link from "next/link";
+import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import RefreshIcon from "@mui/icons-material/Refresh";
 import { getJourneys, getJourneyStops, JourneyStop, JourneySummary } from "@/modules/getJourney/getJourneys";
+import StationSelect from "./StationSelect";
 import styles from "./RoutePage.module.css";
 
 interface RoutePageProps {
     destination: string;
     origin: string;
-    title: string;
 }
 
-export default function RoutePage({destination, origin, title}: RoutePageProps) {
-    const [route, setRoute] = useState<[string, string]>([origin, destination]);
-    const [journeys, setJourneys] = useState<JourneySummary[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
+type Route = [from: string, to: string];
+
+interface RoutePreferences {
+    route: Route;
+    remember: boolean;
+}
+
+const preferencesKey = "trackside.preferences.v1";
+const favouritesKey = "trackside.favourites.v1";
+const favouritesLimit = 6;
+const stationCode = /^[A-Z0-9]{3,8}$/;
+
+function readPreferences() {
+    try {
+        return window.localStorage.getItem(preferencesKey) ?? "";
+    } catch {
+        return "";
+    }
+}
+
+function subscribeToPreferences(notify: () => void) {
+    const handleStorage = (event: StorageEvent) => {
+        if (event.key === preferencesKey || event.key === favouritesKey || event.key === null) notify();
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+}
+
+function savedRoute(value: string | null): Route | null {
+    if (!value) return null;
+    try {
+        const route: unknown = JSON.parse(value)?.route;
+        if (Array.isArray(route) && route.length === 2 &&
+            route.every((code) => typeof code === "string" && stationCode.test(code)) &&
+            route[0] !== route[1]) {
+            return [route[0], route[1]];
+        }
+    } catch {
+        // Invalid stored preferences should not prevent the board from loading.
+    }
+    return null;
+}
+
+function readFavourites() {
+    try {
+        return window.localStorage.getItem(favouritesKey) ?? "";
+    } catch {
+        return "";
+    }
+}
+
+function parseFavourites(value: string) {
+    try {
+        const codes: unknown = JSON.parse(value);
+        return Array.isArray(codes)
+            ? [...new Set(codes.filter((code): code is string => typeof code === "string" && stationCode.test(code)))].slice(0, favouritesLimit)
+            : [];
+    } catch {
+        return [];
+    }
+}
+
+export default function RoutePage({ destination, origin }: RoutePageProps) {
+    const storedPreferences = useSyncExternalStore(subscribeToPreferences, readPreferences, () => null);
+    const storedFavourites = useSyncExternalStore(subscribeToPreferences, readFavourites, () => "");
+    const [recentStations, setRecentStations] = useState<string[] | null>(null);
+    const restoredRoute = savedRoute(storedPreferences);
+    const [preferences, setPreferences] = useState<RoutePreferences | null>(null);
+    const [draft, setDraft] = useState<Route | null>(null);
+    const [validation, setValidation] = useState("");
+    const [storageError, setStorageError] = useState("");
+    const { route, remember } = preferences ?? { route: restoredRoute ?? [origin, destination], remember: restoredRoute !== null };
+    const [from, to] = route;
+    const [draftFrom, draftTo] = draft ?? route;
+    const ready = storedPreferences !== null;
+    const favourites = recentStations ?? parseFavourites(storedFavourites);
+
+    function updatePreferences(next: RoutePreferences) {
+        setPreferences(next);
+        try {
+            if (next.remember) {
+                window.localStorage.setItem(preferencesKey, JSON.stringify({ route: next.route }));
+            } else {
+                window.localStorage.removeItem(preferencesKey);
+            }
+            setStorageError("");
+        } catch {
+            setStorageError(next.remember ? "This browser could not save your route." : "This browser could not remove your saved route.");
+        }
+    }
+
+    function showRoute(next: Route) {
+        setDraft(null);
+        setValidation("");
+        updatePreferences({ route: next, remember });
+    }
+
+    function saveFavourites(updated: string[]) {
+        setRecentStations(updated);
+        try {
+            window.localStorage.setItem(favouritesKey, JSON.stringify(updated));
+        } catch {
+            setStorageError("This browser could not save your favourite stations.");
+        }
+    }
+
+    function rememberStations(next: Route) {
+        saveFavourites([...new Set([...next, ...favourites])].slice(0, favouritesLimit));
+    }
+
+    function removeFavourite(code: string) {
+        saveFavourites(favourites.filter((favourite) => favourite !== code));
+    }
+
+    function swapStations() {
+        if (draft && (draftFrom !== from || draftTo !== to)) {
+            setDraft([draftTo, draftFrom]);
+            setValidation("");
+        } else {
+            showRoute([to, from]);
+        }
+    }
+
+    function submitRoute(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (draftFrom === draftTo) {
+            setValidation("Choose two different stations.");
+        } else {
+            const next: Route = [draftFrom, draftTo];
+            showRoute(next);
+            rememberStations(next);
+        }
+    }
+
+    return <main className={styles.page}>
+        <header className={styles.header}>
+            <div className={styles.heading}>
+                <h1>Bill&apos;s Trains</h1>
+                <p>For when you’ve got a one-track mind.</p>
+            </div>
+            <label className={styles.remember}>
+                <input type="checkbox" role="switch" checked={remember} disabled={!ready}
+                    onChange={(event) => updatePreferences({ route, remember: event.target.checked })}/>
+                Remember route
+            </label>
+        </header>
+
+        <section className={styles.board} aria-label="Train services">
+            <form className={styles.routeBar} onSubmit={submitRoute} aria-label="Choose stations">
+                <StationSelect label="From" code={draftFrom} favourites={favourites} onRemoveFavourite={removeFavourite}
+                    onChange={(code) => { setDraft([code, draftTo]); setValidation(""); }} disabled={!ready}/>
+                <button type="button" className={styles.swap} onClick={swapStations}
+                    aria-label="Swap route direction" title="Swap direction" disabled={!ready}>&#8644;</button>
+                <StationSelect label="To" code={draftTo} favourites={favourites} onRemoveFavourite={removeFavourite}
+                    onChange={(code) => { setDraft([draftFrom, code]); setValidation(""); }} disabled={!ready}/>
+                <button className={styles.search} type="submit" disabled={!ready}>Show trains</button>
+                {validation && <p role="alert">{validation}</p>}
+            </form>
+            {storageError && <p className={styles.message} role="status">{storageError}</p>}
+            <DepartureBoard key={from + ":" + to} from={from} to={to} ready={ready}/>
+            <div className={styles.boardNote}>Times and platforms are supplied by Realtime Trains and may change.</div>
+        </section>
+    </main>;
+}
+
+
+type BoardResult = { journeys: JourneySummary[] } | { error: string };
+type StopResult = { stops: JourneyStop[] } | { error: string } | { loading: true };
+
+function DepartureBoard({ from, to, ready }: { from: string; to: string; ready: boolean }) {
+    const [result, setResult] = useState<BoardResult | null>(null);
+    const [revision, setRevision] = useState(0);
     const [expanded, setExpanded] = useState<string | null>(null);
-    const [stops, setStops] = useState<Record<string, JourneyStop[]>>({});
-    const [detailErrors, setDetailErrors] = useState<Record<string, string>>({});
-    const [loadingDetails, setLoadingDetails] = useState<string | null>(null);
+    const [details, setDetails] = useState<Record<string, StopResult>>({});
+    const requests = useRef<AbortController | null>(null);
 
     useEffect(() => {
-        setLoading(true);
-        setError(null);
+        if (!ready) return;
+        const controller = new AbortController();
+        requests.current = controller;
+        getJourneys(from, to, controller.signal)
+            .then((journeys) => {
+                if (!controller.signal.aborted) setResult({ journeys });
+            })
+            .catch((reason: unknown) => {
+                if (!controller.signal.aborted) {
+                    setResult({ error: reason instanceof Error ? reason.message : "Could not load train services." });
+                }
+            });
+        return () => controller.abort();
+    }, [from, to, ready, revision]);
+
+    function refresh() {
+        setResult(null);
         setExpanded(null);
-        setStops({});
-        getJourneys(route[0], route[1])
-            .then(setJourneys)
-            .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load train services."))
-            .finally(() => setLoading(false));
-    }, [route]);
+        setDetails({});
+        setRevision((current) => current + 1);
+    }
 
-    const flipDirection = () => setRoute(([from, to]) => [to, from]);
-
-    const toggleDetails = async (identity: string) => {
+    async function toggleDetails(identity: string) {
         if (expanded === identity) {
             setExpanded(null);
             return;
         }
         setExpanded(identity);
-        if (stops[identity]) return;
-        setLoadingDetails(identity);
-        setDetailErrors((current) => {
-            const next = { ...current };
-            delete next[identity];
-            return next;
-        });
+        const existing = details[identity];
+        const controller = requests.current;
+        if (!controller || (existing && !("error" in existing))) return;
+        setDetails((current) => ({ ...current, [identity]: { loading: true } }));
         try {
-            const journeyStops = await getJourneyStops(identity, route[0], route[1]);
-            setStops((current) => ({ ...current, [identity]: journeyStops }));
+            const stops = await getJourneyStops(identity, from, to, controller.signal);
+            if (!controller.signal.aborted) setDetails((current) => ({ ...current, [identity]: { stops } }));
         } catch (reason) {
-            setDetailErrors((current) => ({
-                ...current,
-                [identity]: reason instanceof Error ? reason.message : "Could not load this train's stops.",
-            }));
-        } finally {
-            setLoadingDetails(null);
+            if (!controller.signal.aborted) {
+                const error = reason instanceof Error ? reason.message : "Could not load this train's stops.";
+                setDetails((current) => ({ ...current, [identity]: { error } }));
+            }
         }
-    };
+    }
 
-    return <main className={styles.page}>
-        <header className={styles.header}>
-            <Link className={styles.brand} href="/" aria-label="Train Times home"><span className={styles.brandIcon}>↗</span> TRACKSIDE</Link>
-            <span className={styles.headerTag}>LIVE TRAIN TIMES</span>
-        </header>
+    const error = result && "error" in result ? result.error : null;
+    const journeys = result && "journeys" in result ? result.journeys : [];
+    return <>
+        <div className={styles.boardHeading}>
+            <div><h2>Departures</h2><p>{from} &rarr; {to} &middot; Next hour</p></div>
+            <button type="button" className={styles.refresh} onClick={refresh} disabled={!result}
+                aria-label="Refresh departures" title="Refresh departures"><RefreshIcon/></button>
+        </div>
 
-        <section className={styles.intro}>
-            <p className={styles.eyebrow}>{title === "Your" ? "YOUR ROUTE" : `${title.toUpperCase()}’S ROUTE`}</p>
-            <h1>Make your<br/><span>next connection.</span></h1>
-            <p className={styles.introText}>A clearer view of the trains running between your usual stations.</p>
-        </section>
+        {!result && <div className={styles.message} role="status">Finding your trains<span className={styles.loadingDot}>…</span></div>}
+        {result && error && <div className={`${styles.message} ${styles.error}`} role="alert">{error}<button onClick={refresh}>Try again</button></div>}
+        {result && !error && journeys.length === 0 && <div className={styles.message}>No trains found in the next hour. Try checking again closer to departure.</div>}
 
-        <section className={styles.board} aria-label="Train services">
-            <div className={styles.routeBar}>
-                <div className={styles.station}><span className={styles.stationCode}>{route[0]}</span><span>From</span></div>
-                <button className={styles.swap} onClick={flipDirection} aria-label="Swap route direction" title="Swap direction">⇄</button>
-                <div className={`${styles.station} ${styles.stationRight}`}><span className={styles.stationCode}>{route[1]}</span><span>To</span></div>
-            </div>
-
-            <div className={styles.boardHeading}>
-                <div><h2>Departures</h2><p>Services in the next hour</p></div>
-                <div className={styles.live}><i/> LIVE</div>
-            </div>
-
-            {loading && <div className={styles.message}>Finding your trains<span className={styles.loadingDot}>…</span></div>}
-            {!loading && error && <div className={`${styles.message} ${styles.error}`} role="alert">{error}<button onClick={() => setRoute((current) => [...current] as [string, string])}>Try again</button></div>}
-            {!loading && !error && journeys.length === 0 && <div className={styles.message}>No trains found in the next hour. Try checking again closer to departure.</div>}
-
-            {!loading && !error && journeys.map((journey) => {
-                const isExpanded = expanded === journey.uniqueIdentity;
-                const displayTime = journey.realtimeDeparture ?? journey.scheduledDeparture;
-                return <article className={styles.service} key={journey.uniqueIdentity}>
-                    <div className={styles.serviceMain}>
-                        <div className={styles.timeColumn}>
-                            <span className={styles.departureTimes}>
-                                {journey.realtimeDeparture && journey.scheduledDeparture && journey.realtimeDeparture !== journey.scheduledDeparture
-                                    ? <s>{formatTime(journey.scheduledDeparture)}</s>
-                                    : <span className={styles.timePlaceholder} aria-hidden="true"/>}
-                                <strong>{formatTime(displayTime)}</strong>
-                            </span>
-                            <span>{journey.realtimeDeparture ? "Live time" : "Scheduled"}</span>
-                        </div>
-                        <div className={styles.serviceInfo}>
-                            <h3>{journey.destination}</h3>
-                            <p>{journey.operator || "Train service"}{journey.identity ? ` · ${journey.identity}` : ""}</p>
-                        </div>
-                        <div className={styles.platformColumn}>
-                            <span>PLATFORM</span><strong>{journey.platform || "—"}</strong>
-                        </div>
+        {journeys.map((journey) => {
+            const detail = details[journey.uniqueIdentity];
+            const isExpanded = expanded === journey.uniqueIdentity;
+            const displayTime = journey.realtimeDeparture ?? journey.scheduledDeparture;
+            return <article className={styles.service} key={journey.uniqueIdentity}>
+                <div className={styles.serviceMain}>
+                    <div className={styles.timeColumn}>
+                        <span className={styles.departureTimes}>
+                            {journey.realtimeDeparture && journey.scheduledDeparture && journey.realtimeDeparture !== journey.scheduledDeparture
+                                ? <s>{formatTime(journey.scheduledDeparture)}</s>
+                                : <span className={styles.timePlaceholder} aria-hidden="true"/>}
+                            <strong>{formatTime(displayTime)}</strong>
+                        </span>
+                        <span>{journey.realtimeDeparture ? "Live time" : "Scheduled"}</span>
                     </div>
-                    <div className={styles.serviceFooter}>
-                        <div className={styles.serviceFooterMeta}>
-                            <span className={journey.lateness !== null && journey.lateness > 0 ? styles.delayed : styles.onTime}>
-                                {journey.lateness === null ? "Live updates" : journey.lateness > 0 ? `${journey.lateness} min late` : journey.lateness < 0 ? `${Math.abs(journey.lateness)} min early` : "On time"}
-                            </span>
-                            <span className={styles.arrivalInfo}>
-                                <span>{journey.realtimeArrival ? "ARRIVES" : "SCHED ARR"}</span> <strong>{formatTime(journey.realtimeArrival ?? journey.scheduledArrival)}</strong>
-                                {journey.durationMinutes !== null && <small>· {formatDuration(journey.durationMinutes)}</small>}
-                            </span>
-                        </div>
-                        <button className={styles.detailsButton} onClick={() => void toggleDetails(journey.uniqueIdentity)} aria-expanded={isExpanded}>
-                            {isExpanded ? "Hide stops" : "View stops"}<span>{isExpanded ? "−" : "+"}</span>
-                        </button>
+                    <div className={styles.serviceInfo}>
+                        <h3>{journey.destination}</h3>
+                        <p>{journey.operator || "Train service"}{journey.identity ? ` · ${journey.identity}` : ""}</p>
                     </div>
-                    {isExpanded && <div className={styles.stops}>
-                        {loadingDetails === journey.uniqueIdentity && <p className={styles.stopsMessage}>Loading calling points…</p>}
-                        {detailErrors[journey.uniqueIdentity] && <p className={styles.stopsMessage}>{detailErrors[journey.uniqueIdentity]} Close and reopen the stops to retry.</p>}
-                        {stops[journey.uniqueIdentity]?.map((stop, index) => <div className={styles.stop} key={`${stop.description}-${index}`}>
-                            <span className={styles.stopMarker}/>
-                            <span className={styles.stopName}>{stop.description}{stop.displayAs && stop.displayAs !== "CALL" && stop.displayAs !== "PASS" ? <small>{stop.displayAs.toLowerCase()}</small> : null}</span>
-                            <span className={styles.stopTime}>{formatTime(stop.realtimeTime ?? stop.scheduledTime)}</span>
-                            {stop.platform && <span className={styles.stopPlatform}>P{stop.platform}</span>}
-                        </div>)}
-                    </div>}
-                </article>;
-            })}
-            <div className={styles.boardNote}>Times and platforms are supplied by Realtime Trains and may change.</div>
-        </section>
-        <footer className={styles.footer}><span>BUILT FOR THE JOURNEY</span><span>UK RAIL · REALTIME TRAINS</span></footer>
-    </main>;
+                    <div className={styles.platformColumn}>
+                        <span>PLATFORM</span><strong>{journey.platform || "—"}</strong>
+                    </div>
+                </div>
+                <div className={styles.serviceFooter}>
+                    <div className={styles.serviceFooterMeta}>
+                        <span className={journey.lateness !== null && journey.lateness > 0 ? styles.delayed : styles.onTime}>
+                            {journey.lateness === null ? "No delay information" : journey.lateness > 0 ? `${journey.lateness} min late` : journey.lateness < 0 ? `${Math.abs(journey.lateness)} min early` : "On time"}
+                        </span>
+                        {(journey.realtimeArrival || journey.scheduledArrival) && <span className={styles.arrivalInfo}>
+                            <span>{journey.realtimeArrival ? "ARRIVES" : "SCHED ARR"}</span> <strong>{formatTime(journey.realtimeArrival ?? journey.scheduledArrival)}</strong>
+                            {journey.durationMinutes !== null && <small>· {formatDuration(journey.durationMinutes)}</small>}
+                        </span>}
+                    </div>
+                    <button className={styles.detailsButton} onClick={() => void toggleDetails(journey.uniqueIdentity)} aria-expanded={isExpanded}>
+                        {isExpanded ? "Hide stops" : "View stops"}<span>{isExpanded ? "−" : "+"}</span>
+                    </button>
+                </div>
+                {isExpanded && <div className={styles.stops}>
+                    {detail && "loading" in detail && <p className={styles.stopsMessage}>Loading calling points…</p>}
+                    {detail && "error" in detail && <p className={styles.stopsMessage}>{detail.error} Close and reopen the stops to retry.</p>}
+                    {detail && "stops" in detail && detail.stops.length === 0 && <p className={styles.stopsMessage}>No calling points available.</p>}
+                    {detail && "stops" in detail && detail.stops.map((stop, index) => <div className={styles.stop} key={`${stop.description}-${index}`}>
+                        <span className={styles.stopMarker}/>
+                        <span className={styles.stopName}>{stop.description}{stop.displayAs && stop.displayAs !== "CALL" && stop.displayAs !== "PASS" ? <small>{stop.displayAs.toLowerCase()}</small> : null}</span>
+                        <span className={styles.stopTime}>{formatTime(stop.realtimeTime ?? stop.scheduledTime)}</span>
+                        {stop.platform && <span className={styles.stopPlatform}>P{stop.platform}</span>}
+                    </div>)}
+                </div>}
+            </article>;
+        })}
+    </>;
 }
+
+const londonTime = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
 
 function formatTime(value: string | null) {
     if (!value) return "—:—";
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
-    return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" }).format(date);
+    return londonTime.format(date);
 }
 
 function formatDuration(minutes: number) {

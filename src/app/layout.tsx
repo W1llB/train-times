@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Trackside — Live Train Times",
+  title: "Bill's Trains",
   description: "Live train times and calling points for your regular route.",
 };
 

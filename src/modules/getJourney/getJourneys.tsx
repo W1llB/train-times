@@ -24,17 +24,17 @@ export interface JourneySummary {
   lateness: number | null;
 }
 
-export async function getJourneys(from: string, to: string): Promise<JourneySummary[]> {
+export async function getJourneys(from: string, to: string, signal?: AbortSignal): Promise<JourneySummary[]> {
   const params = new URLSearchParams({ from, to });
-  const response = await fetch(`/api/services?${params}`, { cache: "no-store" });
+  const response = await fetch(`/api/services?${params}`, { cache: "no-store", signal });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error ?? "Could not load train services.");
   return payload.services as JourneySummary[];
 }
 
-export async function getJourneyStops(uniqueIdentity: string, from: string, to: string): Promise<JourneyStop[]> {
+export async function getJourneyStops(uniqueIdentity: string, from: string, to: string, signal?: AbortSignal): Promise<JourneyStop[]> {
   const params = new URLSearchParams({ uniqueIdentity, from, to });
-  const response = await fetch(`/api/service?${params}`, { cache: "no-store" });
+  const response = await fetch(`/api/service?${params}`, { cache: "no-store", signal });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error ?? "Could not load this train's stops.");
   return payload.stops as JourneyStop[];
