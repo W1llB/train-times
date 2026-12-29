@@ -9,6 +9,13 @@ export interface JourneyStop {
   platform: string | null;
 }
 
+export interface JourneyDetails {
+  stops: JourneyStop[];
+  scheduledArrival: string | null;
+  realtimeArrival: string | null;
+  durationMinutes: number | null;
+}
+
 export interface JourneySummary {
   uniqueIdentity: string;
   identity: string;
@@ -32,10 +39,11 @@ export async function getJourneys(from: string, to: string, signal?: AbortSignal
   return payload.services as JourneySummary[];
 }
 
-export async function getJourneyStops(uniqueIdentity: string, from: string, to: string, signal?: AbortSignal): Promise<JourneyStop[]> {
-  const params = new URLSearchParams({ uniqueIdentity, from, to });
+export async function getJourneyDetails(journey: JourneySummary, from: string, to: string, signal: AbortSignal): Promise<JourneyDetails> {
+  const params = new URLSearchParams({ uniqueIdentity: journey.uniqueIdentity, from, to });
+  if (journey.scheduledDeparture) params.set("scheduledDeparture", journey.scheduledDeparture);
   const response = await fetch(`/api/service?${params}`, { cache: "no-store", signal });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error ?? "Could not load this train's stops.");
-  return payload.stops as JourneyStop[];
+  return payload as JourneyDetails;
 }

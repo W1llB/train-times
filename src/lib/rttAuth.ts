@@ -1,5 +1,7 @@
 import { RTT_API_BASE_URL } from "@/lib/rttConfig";
 
+import { RttRateLimitError, rttRequests } from "@/lib/rttRequests";
+
 export class RttAuthenticationError extends Error {}
 
 let cachedAccessToken: { value: string; expiresAt: number } | null = null;
@@ -20,21 +22,19 @@ export async function getRttAccessToken(): Promise<string> {
   if (pendingRefresh) return pendingRefresh;
 
   pendingRefresh = (async () => {
-    let response: Response;
+    let response;
     try {
-      response = await fetch(new URL("/api/get_access_token", RTT_API_BASE_URL), {
-        headers: { Accept: "application/json", Authorization: `Bearer ${refreshToken}` },
-        cache: "no-store",
-      });
+      response = await rttRequests.request(new URL("/api/get_access_token", RTT_API_BASE_URL), refreshToken, "board");
     } catch {
       throw new RttAuthenticationError("Could not connect to RTT to request an access token.");
     }
 
+    if (response.retryAfter) throw new RttRateLimitError(response.retryAfter);
     if (!response.ok) {
       throw new RttAuthenticationError(`RTT rejected the refresh token (${response.status}). Check that it is current in the RTT API portal.`);
     }
 
-    const payload: unknown = await response.json();
+    const { payload } = response;
     const data = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
     if (typeof data.token !== "string" || !data.token) {
       throw new RttAuthenticationError("RTT did not return an access token.");

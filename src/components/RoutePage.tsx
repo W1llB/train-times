@@ -3,7 +3,7 @@
 
 import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import RefreshIcon from "@mui/icons-material/Refresh";
-import { getJourneys, getJourneyStops, JourneyStop, JourneySummary } from "@/modules/getJourney/getJourneys";
+import { getJourneys, getJourneyDetails, JourneyDetails, JourneySummary } from "@/modules/getJourney/getJourneys";
 import StationSelect from "./StationSelect";
 import styles from "./RoutePage.module.css";
 
@@ -179,19 +179,46 @@ export default function RoutePage({ destination, origin }: RoutePageProps) {
 
 
 type BoardResult = { journeys: JourneySummary[] } | { error: string };
-type StopResult = { stops: JourneyStop[] } | { error: string } | { loading: true };
+type DetailResult = JourneyDetails | { error: string };
+
+function journeyKey(journey: JourneySummary) {
+    return JSON.stringify([journey.uniqueIdentity, journey.scheduledDeparture]);
+}
 
 function DepartureBoard({ from, to, ready }: { from: string; to: string; ready: boolean }) {
     const [result, setResult] = useState<BoardResult | null>(null);
     const [revision, setRevision] = useState(0);
     const [expanded, setExpanded] = useState<string | null>(null);
-    const [details, setDetails] = useState<Record<string, StopResult>>({});
-    const requests = useRef<AbortController | null>(null);
+    const [details, setDetails] = useState<Record<string, DetailResult>>({});
+    const requestDetails = useRef<((journey: JourneySummary) => void) | null>(null);
 
     useEffect(() => {
         if (!ready) return;
         const controller = new AbortController();
-        requests.current = controller;
+        const requested = new Set<string>();
+
+        requestDetails.current = (journey) => {
+            const key = journeyKey(journey);
+            if (controller.signal.aborted || requested.has(key)) return;
+            requested.add(key);
+            setDetails((current) => {
+                if (!current[key]) return current;
+                const next = { ...current };
+                delete next[key];
+                return next;
+            });
+            void getJourneyDetails(journey, from, to, controller.signal)
+                .then((detail) => {
+                    if (!controller.signal.aborted) setDetails((current) => ({ ...current, [key]: detail }));
+                })
+                .catch((reason: unknown) => {
+                    if (controller.signal.aborted) return;
+                    requested.delete(key);
+                    const error = reason instanceof Error ? reason.message : "Could not load this train's stops.";
+                    setDetails((current) => ({ ...current, [key]: { error } }));
+                });
+        };
+
         getJourneys(from, to, controller.signal)
             .then((journeys) => {
                 if (!controller.signal.aborted) setResult({ journeys });
@@ -201,7 +228,10 @@ function DepartureBoard({ from, to, ready }: { from: string; to: string; ready: 
                     setResult({ error: reason instanceof Error ? reason.message : "Could not load train services." });
                 }
             });
-        return () => controller.abort();
+        return () => {
+            requestDetails.current = null;
+            controller.abort();
+        };
     }, [from, to, ready, revision]);
 
     function refresh() {
@@ -211,24 +241,13 @@ function DepartureBoard({ from, to, ready }: { from: string; to: string; ready: 
         setRevision((current) => current + 1);
     }
 
-    async function toggleDetails(identity: string) {
-        if (expanded === identity) {
+    function toggleDetails(journey: JourneySummary) {
+        const key = journeyKey(journey);
+        if (expanded === key) {
             setExpanded(null);
-            return;
-        }
-        setExpanded(identity);
-        const existing = details[identity];
-        const controller = requests.current;
-        if (!controller || (existing && !("error" in existing))) return;
-        setDetails((current) => ({ ...current, [identity]: { loading: true } }));
-        try {
-            const stops = await getJourneyStops(identity, from, to, controller.signal);
-            if (!controller.signal.aborted) setDetails((current) => ({ ...current, [identity]: { stops } }));
-        } catch (reason) {
-            if (!controller.signal.aborted) {
-                const error = reason instanceof Error ? reason.message : "Could not load this train's stops.";
-                setDetails((current) => ({ ...current, [identity]: { error } }));
-            }
+        } else {
+            setExpanded(key);
+            requestDetails.current?.(journey);
         }
     }
 
@@ -246,10 +265,15 @@ function DepartureBoard({ from, to, ready }: { from: string; to: string; ready: 
         {result && !error && journeys.length === 0 && <div className={styles.message}>No trains found in the next hour. Try checking again closer to departure.</div>}
 
         {journeys.map((journey) => {
-            const detail = details[journey.uniqueIdentity];
-            const isExpanded = expanded === journey.uniqueIdentity;
+            const key = journeyKey(journey);
+            const detail = details[key];
+            const loadedDetail = detail && "stops" in detail ? detail : null;
+            const isExpanded = expanded === key;
+            const scheduledArrival = loadedDetail?.scheduledArrival ?? journey.scheduledArrival;
+            const realtimeArrival = loadedDetail?.realtimeArrival ?? journey.realtimeArrival;
+            const duration = loadedDetail?.scheduledArrival ? loadedDetail.durationMinutes : journey.durationMinutes;
             const displayTime = journey.realtimeDeparture ?? journey.scheduledDeparture;
-            return <article className={styles.service} key={journey.uniqueIdentity}>
+            return <article className={styles.service} key={key}>
                 <div className={styles.serviceMain}>
                     <div className={styles.timeColumn}>
                         <span className={styles.departureTimes}>
@@ -273,19 +297,19 @@ function DepartureBoard({ from, to, ready }: { from: string; to: string; ready: 
                         <span className={journey.lateness !== null && journey.lateness > 0 ? styles.delayed : styles.onTime}>
                             {journey.lateness === null ? "No delay information" : journey.lateness > 0 ? `${journey.lateness} min late` : journey.lateness < 0 ? `${Math.abs(journey.lateness)} min early` : "On time"}
                         </span>
-                        {(journey.realtimeArrival || journey.scheduledArrival) && <span className={styles.arrivalInfo}>
-                            <span>{journey.realtimeArrival ? "ARRIVES" : "SCHED ARR"}</span> <strong>{formatTime(journey.realtimeArrival ?? journey.scheduledArrival)}</strong>
-                            {journey.durationMinutes !== null && <small>· {formatDuration(journey.durationMinutes)}</small>}
+                        {(realtimeArrival || scheduledArrival) && <span className={styles.arrivalInfo}>
+                            <span>{realtimeArrival ? "ARRIVES" : "SCHED ARR"}</span> <strong>{formatTime(realtimeArrival ?? scheduledArrival)}</strong>
+                            {duration !== null && <small>· {formatDuration(duration)}</small>}
                         </span>}
                     </div>
-                    <button className={styles.detailsButton} onClick={() => void toggleDetails(journey.uniqueIdentity)} aria-expanded={isExpanded}>
+                    <button className={styles.detailsButton} onClick={() => toggleDetails(journey)} aria-expanded={isExpanded}>
                         {isExpanded ? "Hide stops" : "View stops"}<span>{isExpanded ? "−" : "+"}</span>
                     </button>
                 </div>
                 {isExpanded && <div className={styles.stops}>
-                    {detail && "loading" in detail && <p className={styles.stopsMessage}>Loading calling points…</p>}
+                    {!detail && <p className={styles.stopsMessage}>Loading calling points…</p>}
                     {detail && "error" in detail && <p className={styles.stopsMessage}>{detail.error} Close and reopen the stops to retry.</p>}
-                    {detail && "stops" in detail && detail.stops.length === 0 && <p className={styles.stopsMessage}>No calling points available.</p>}
+                    {detail && "stops" in detail && detail.stops.length === 0 && <p className={styles.stopsMessage}>Calling points for this route are unavailable.</p>}
                     {detail && "stops" in detail && detail.stops.map((stop, index) => <div className={styles.stop} key={`${stop.description}-${index}`}>
                         <span className={styles.stopMarker}/>
                         <span className={styles.stopName}>{stop.description}{stop.displayAs && stop.displayAs !== "CALL" && stop.displayAs !== "PASS" ? <small>{stop.displayAs.toLowerCase()}</small> : null}</span>
