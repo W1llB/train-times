@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { getJourneys, getJourneyStops, JourneyStop, JourneySummary } from "@/modules/getJourney/getJourneys";
 import styles from "./RoutePage.module.css";
 
@@ -62,7 +63,7 @@ export default function RoutePage({destination, origin, title}: RoutePageProps) 
 
     return <main className={styles.page}>
         <header className={styles.header}>
-            <a className={styles.brand} href="/" aria-label="Train Times home"><span className={styles.brandIcon}>↗</span> TRACKSIDE</a>
+            <Link className={styles.brand} href="/" aria-label="Train Times home"><span className={styles.brandIcon}>↗</span> TRACKSIDE</Link>
             <span className={styles.headerTag}>LIVE TRAIN TIMES</span>
         </header>
 

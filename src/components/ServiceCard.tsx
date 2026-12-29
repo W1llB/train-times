@@ -6,7 +6,6 @@ import Typography from '@mui/material/Typography';
 import { DetailedService, LocationDetailElement, LocationElement } from '@/interfaces/interfaces';
 import { Accordion, AccordionDetails, AccordionSummary, Skeleton } from '@mui/material';
 import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown';
-import { useEffect, useState } from 'react';
 import StationStops from './StationStops';
 
 
@@ -17,25 +16,16 @@ interface Props {
 }
 
 export default function ServiceCard({arrStation, depStation, journey}: Props) {
-    const [serviceDetail, setServiceDetail] = useState<LocationElement>();
-    const [stationStops, setStationStops] = useState<LocationElement[]>([]);
     const locations: LocationDetailElement[] = journey.detail.locations
-    const retrieveStops = () => {
-        if(journey) {
-            const startIndex = locations.findIndex(location => location["crs"] === depStation);
-            const endIndex = locations.findIndex(location => location["crs"] === arrStation);
-            if (startIndex !== -1) {
-                setStationStops(locations.slice(startIndex, endIndex + 1));
-            }
-        }
-    }
+    const startIndex = locations.findIndex(location => location.crs === depStation);
+    const endIndex = locations.findIndex(location => location.crs === arrStation);
+    const stationStops: LocationElement[] = startIndex !== -1 && endIndex >= startIndex
+        ? locations.slice(startIndex, endIndex + 1)
+        : [];
+    const serviceDetail = locations.find(location => location.crs === depStation);
     const isServiceDelayed = () => {
         return serviceDetail?.gbttBookedDeparture !== serviceDetail?.realtimeDeparture;
     }
-    useEffect(() => {
-        retrieveStops();
-        setServiceDetail(locations.find(location => location["crs"] === depStation));
-    }, [depStation, journey]);
 
     const arrivalTime = () => {
             return ( 

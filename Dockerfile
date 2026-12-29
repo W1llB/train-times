@@ -1,5 +1,5 @@
 # Use the official Node.js image as the base image
-FROM node:18 AS builder
+FROM node:22 AS builder
 
 # Set the working directory
 WORKDIR /app
@@ -20,7 +20,7 @@ ENV NEXT_PUBLIC_API_ENDPOINT=$NEXT_PUBLIC_API_ENDPOINT
 RUN npm run build
 
 # Use a smaller image for the production environment
-FROM node:18 AS runner
+FROM node:22 AS runner
 
 # Set the working directory
 WORKDIR /app
